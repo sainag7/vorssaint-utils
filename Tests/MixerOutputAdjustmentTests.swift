@@ -734,6 +734,17 @@ enum MixerOutputAdjustmentContract {
                      "volume down while muted preserves the stored level without another write")
 
         mixer = make()
+        Hardware.volume = 0.5
+        Hardware.muted = true
+        keyResult = nil
+        mixer.requestOutputStep(level: step(0.1), raises: true) { keyResult = $0 }
+        finish(mixer)
+        suite.expect(keyResult == .applied && Hardware.volume == 0.5 && Hardware.muted == false
+                     && Hardware.writes.compactMap(\.volume).isEmpty
+                     && mixer.systemOutputMuted == false,
+                     "volume up while muted unmutes at the level the mute key left")
+
+        mixer = make()
         Hardware.volume = 0.05
         let floorLevels: [Float32] = [0.05, 0.12, 0.3, 1]
         let floor: (Float32) -> Float32 = { value in

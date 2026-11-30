@@ -133,9 +133,10 @@ enum NotchVolumeRoutingTests {
             let roundedKey = CGEvent()
             _ = press(.volumeUp, service: service, event: roundedKey)
             drain()
-            let expectedPercent = initiallyMuted ? 6.0 : 56.0
+            // Up while muted restores the level the mute key left (50%).
+            let expectedPercent = initiallyMuted ? 50.0 : 56.0
             suite.expect(Hardware.muted == false && roundedKey.posts == 0
-                         && Hardware.writes.compactMap(\.volume).count == 1
+                         && Hardware.writes.compactMap(\.volume).count == (initiallyMuted ? 0 : 1)
                          && NotchService.shared.shownLevels.map { ($0 * 100).rounded() } == [expectedPercent],
                          "a regular output reporting whole percentages confirms its accepted level, including unmuting")
         }
@@ -174,10 +175,10 @@ enum NotchVolumeRoutingTests {
         fineUnmute.flags = [.maskAlternate, .maskShift]
         _ = press(.volumeUp, service: service, event: fineUnmute)
         drain()
-        suite.expect(Hardware.volume == 0.05 && Hardware.muted == false && fineUnmute.posts == 0
-                     && Hardware.writes.compactMap(\.volume).count == 1
-                     && NotchService.shared.shownLevels.map { ($0 * 100).rounded() } == [5],
-                     "one fine USB key leaves muted stored volume at the first audible step and announces it")
+        suite.expect(Hardware.volume == 0.3 && Hardware.muted == false && fineUnmute.posts == 0
+                     && Hardware.writes.compactMap(\.volume).isEmpty
+                     && NotchService.shared.shownLevels.map { ($0 * 100).rounded() } == [30],
+                     "one fine USB key unmutes at the stored volume and announces it")
 
         service = reset()
         Hardware.accepts = { _ in 0.5 }

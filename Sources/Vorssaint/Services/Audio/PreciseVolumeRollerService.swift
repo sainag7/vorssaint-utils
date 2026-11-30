@@ -314,7 +314,7 @@ final class PreciseVolumeRollerService: ObservableObject {
                 let direction = key == .volumeUp ? 1 : -1
                 mixer.requestOutputStep(level: {
                     NotchSupport.volumeLevel(current: $0, direction: direction, fine: fine)
-                }, completion: { result in
+                }, raises: direction > 0, completion: { result in
                     completion(result)
                     if result == .applied { NotchService.shared.showCurrentVolume() }
                 })

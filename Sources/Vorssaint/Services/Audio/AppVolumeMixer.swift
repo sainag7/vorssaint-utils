@@ -207,6 +207,7 @@ final class AppVolumeMixer: ObservableObject {
     /// `level` toggles mute.
     private struct OutputStep {
         let level: ((Double) -> Double)?
+        var raises = false
         let completion: (OutputKeyResult) -> Void
     }
     private struct OutputKeyWrite {
@@ -636,7 +637,9 @@ final class AppVolumeMixer: ObservableObject {
 
     /// A key reads the output before stepping. Keys wait for the previous
     /// write and its readback, so a USB device's rounded level becomes the
-    /// starting point for the next press. `level` receives zero while muted.
+    /// starting point for the next press. `level` receives zero while muted,
+    /// except that a raising key on a muted output with a stored level
+    /// unmutes at that level.
     func requestOutputStep(level: @escaping (Double) -> Double, raises: Bool = false,
                            completion: @escaping (OutputKeyResult) -> Void = { _ in }) {
         if let monitor = monitorOutput {
@@ -646,7 +649,7 @@ final class AppVolumeMixer: ObservableObject {
             }
             return
         }
-        enqueueOutputKey(OutputStep(level: level, completion: completion),
+        enqueueOutputKey(OutputStep(level: level, raises: raises, completion: completion),
                          isAvailable: coreAudioOutputVolume != nil)
     }
 
@@ -895,6 +898,13 @@ final class AppVolumeMixer: ObservableObject {
         if let level = step.level {
             guard let volume, volume.isFinite else {
                 finishOutputAdjustment(adjustment, result: .fallback)
+                return
+            }
+            // Up while muted brings back the level the mute key left behind
+            // instead of climbing again from zero.
+            if muted == true, step.raises, !MixerRoutingSupport.mutesOutput(atVolume: volume) {
+                confirmOutputKeyAdjustment(OutputKeyWrite(adjustment: adjustment, expectedVolume: nil,
+                                                           muted: false, volumeWritten: false))
                 return
             }
             // Down while muted must not turn the stored level into sound.
