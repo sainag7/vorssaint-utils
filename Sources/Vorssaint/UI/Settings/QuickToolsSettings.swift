@@ -340,6 +340,10 @@ struct QuickToolsSettings: View {
                 }
                 .settingsFormSectionAnchor(.cleaningMode)
             }
+
+            if AppFeature.menuBarCalendar.isAvailable {
+                MenuBarCalendarSettingsSection()
+            }
         }
         .formStyle(.grouped)
     }

@@ -5,8 +5,10 @@ import AppKit
 import Combine
 import EventKit
 
-/// EventKit objects stay on one actor; only immutable display values reach UI.
-private actor NotchCalendarReader {
+/// EventKit objects stay on one actor; only immutable display values reach
+/// UI. The island and the menu bar countdown each own one, so either can stop
+/// without leaving the other without events.
+actor NotchCalendarReader {
     private lazy var store = EKEventStore()
 
     func read(interval: DateInterval, excluded: Set<String>) -> [NotchCalendarEvent] {
@@ -28,7 +30,10 @@ private actor NotchCalendarReader {
                                       start: start, end: end, allDay: event.isAllDay,
                                       location: event.location ?? "", color: Self.tint(event.calendar),
                                       calendarItemIdentifier: event.calendarItemIdentifier,
-                                      recurring: recurring, countdownKey: countdownKey)
+                                      recurring: recurring, countdownKey: countdownKey,
+                                      meeting: MenuBarCalendarSupport.meeting(url: event.url,
+                                                                              location: event.location ?? "",
+                                                                              notes: event.notes ?? ""))
         }
     }
 

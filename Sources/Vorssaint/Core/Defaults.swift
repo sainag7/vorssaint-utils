@@ -938,6 +938,14 @@ enum DefaultsKey {
     static let notchCalendarExcluded = "notchCalendarExcluded" // [EKCalendar.calendarIdentifier] left out of the island
     // [countdown key: event end] chosen from an event's menu; unregistered, so it stays out of backups
     static let notchCalendarChosenCountdowns = "notchCalendarChosenCountdowns"
+    // Menu bar countdown: the event under way or the next one, in an item of its own.
+    // It shares the island's calendar list (notchCalendarExcluded).
+    static let menuBarCalendarEnabled = "menuBarCalendarEnabled"
+    static let menuBarCalendarStyle = "menuBarCalendarStyle" // MenuBarCalendarStyle raw value
+    static let menuBarCalendarTitleLength = "menuBarCalendarTitleLength" // characters before the title is cut
+    static let menuBarCalendarLead = "menuBarCalendarLead" // minutes before a start the item appears
+    // [countdown key: event end] left out from the item's menu; unregistered, so it stays out of backups
+    static let menuBarCalendarSkipped = "menuBarCalendarSkipped"
     // AI agents: what the island reads from Claude Code, Codex, OpenCode and GitHub Copilot, and shows.
     static let notchAgentsEnabled = "notchAgentsEnabled"
     static let notchAgentsClaude = "notchAgentsClaude"
@@ -1555,6 +1563,10 @@ enum Defaults {
         DefaultsKey.notchCalendarTimeLeft: false,
         DefaultsKey.notchCalendarWeekNumbers: false,
         DefaultsKey.notchCalendarExcluded: [String](),
+        DefaultsKey.menuBarCalendarEnabled: false,
+        DefaultsKey.menuBarCalendarStyle: MenuBarCalendarStyle.titleAndTime.rawValue,
+        DefaultsKey.menuBarCalendarTitleLength: MenuBarCalendarSupport.defaultTitleLength,
+        DefaultsKey.menuBarCalendarLead: MenuBarCalendarSupport.defaultLeadMinutes,
         DefaultsKey.notchAgentsEnabled: false,
         DefaultsKey.notchAgentsClaude: true,
         DefaultsKey.notchAgentsClaudeProfile: "",
