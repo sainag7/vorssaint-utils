@@ -41,6 +41,7 @@ enum MenuBarCalendarTests {
         suite.run("menu bar calendar: choosing the event") { choosing(suite) }
         suite.run("menu bar calendar: text") { text(suite) }
         suite.run("menu bar calendar: redraw schedule") { schedule(suite) }
+        suite.run("menu bar calendar: next event any time") { always(suite) }
         suite.run("menu bar calendar: call links") { meetings(suite) }
         suite.run("menu bar calendar: agenda and reads") { agenda(suite) }
         suite.run("menu bar calendar: preferences") { preferences(suite) }
@@ -262,6 +263,69 @@ enum MenuBarCalendarTests {
                      "a day of events takes a few hundred redraws, not one a second: \(redraws)")
     }
 
+    // MARK: Always
+
+    private static func always(_ suite: TestSuite) {
+        let astro = event("ASTRO101 Extra Credit", at(11), at(12))
+        let label = MenuBarCalendarSupport.label([astro], now: at(7), leadTime: .infinity)
+        suite.expect(title(label, length: 32) == "ASTRO101 Extra Credit · in 4h",
+                     "with nothing under way, the next event shows hours ahead: \(title(label, length: 32) ?? "nil")")
+        suite.expect(title(MenuBarCalendarSupport.label([astro], now: at(7, 20), leadTime: .infinity), length: 32)
+                     == "ASTRO101 Extra Credit · in 4h", "3h 40m rounds to the nearest hour")
+        suite.expect(title(MenuBarCalendarSupport.label([astro], now: at(7, 31), leadTime: .infinity), length: 32)
+                     == "ASTRO101 Extra Credit · in 3h", "3h 29m rounds down to 3h")
+        suite.expect(title(MenuBarCalendarSupport.label([astro], now: at(9, 40), leadTime: .infinity), length: 32)
+                     == "ASTRO101 Extra Credit · in 1h", "1h 20m reads 1h")
+        suite.expect(title(MenuBarCalendarSupport.label([astro], now: at(10, 1), leadTime: .infinity), length: 32)
+                     == "ASTRO101 Extra Credit · in 59m", "the last hour counts minutes")
+        suite.expect(title(MenuBarCalendarSupport.label([astro], now: at(10), leadTime: .infinity), length: 32)
+                     == "ASTRO101 Extra Credit · in 1h", "exactly an hour reads 1h")
+        let tomorrow = event("ASTRO101 Extra Credit", at(11, day: 3), at(12, day: 3))
+        suite.expect(title(MenuBarCalendarSupport.label([tomorrow], now: at(20, 29), leadTime: .infinity), length: 32)
+                     == "ASTRO101 Extra Credit · in 15h", "tonight, tomorrow morning's event shows in hours")
+        let dayAfter = event("Midterm", at(10, day: 4), at(11, day: 4))
+        suite.expect(title(MenuBarCalendarSupport.label([dayAfter], now: at(7), leadTime: .infinity))
+                     == "Midterm · in 2d 3h", "over a day reads days and hours")
+        let review = event("IDST In Class Review", at(9, 30), at(10, 45))
+        suite.expect(title(MenuBarCalendarSupport.label([review, astro], now: at(10, 19), leadTime: .infinity))
+                     == "IDST In Class Review · 26m left",
+                     "while an event is under way it still shows its exact time left, not the next event")
+        let long = event("Seminar", at(9), at(12))
+        suite.expect(title(MenuBarCalendarSupport.label([long], now: at(10, 55), leadTime: .infinity))
+                     == "Seminar · 1h 5m left", "time left keeps its minutes past an hour")
+        suite.expect(title(MenuBarCalendarSupport.label([review], now: at(10, 45), leadTime: .infinity)) == nil,
+                     "with nothing left at all, the item still hides")
+        suite.expect(MenuBarCalendarSupport.label([event("Holiday", at(0), at(0, day: 3), allDay: true)],
+                                                  now: at(7), leadTime: .infinity) == nil,
+                     "an all-day event is never the next event")
+        let interval = MenuBarCalendarSupport.readInterval(now: at(7), leadTime: .infinity, calendar: utc)
+        suite.expect(interval.start == at(0) && interval.end == at(0, day: 4),
+                     "Always reads today and tomorrow, not forever")
+
+        // The whole day again, now with Always: nothing on screen is ever stale.
+        let day = [event("Gym", at(7, 30), at(8, 30)), review, astro,
+                   event("Office Hours", at(14, 15, 20), at(15, 5, 40))]
+        var cursor = at(5)
+        var stale: [String] = []
+        var redraws = 0
+        while cursor < at(16), redraws < 3_000 {
+            let shown = MenuBarCalendarSupport.label(day, now: cursor, leadTime: .infinity)
+            let following = MenuBarCalendarSupport.nextUpdate(day, now: cursor, leadTime: .infinity, label: shown)
+            if following <= cursor { stale.append("no progress at \(cursor)"); break }
+            var probe = cursor.addingTimeInterval(11)
+            while probe < following {
+                let actual = title(MenuBarCalendarSupport.label(day, now: probe, leadTime: .infinity))
+                if title(shown) != actual, stale.count < 5 {
+                    stale.append("\(probe): showed \(title(shown) ?? "nothing") but should be \(actual ?? "nothing")")
+                }
+                probe.addTimeInterval(11)
+            }
+            cursor = following
+            redraws += 1
+        }
+        suite.expect(stale.isEmpty, "with Always on, the label is redrawn every time it changes: \(stale)")
+    }
+
     // MARK: Calls
 
     private static func meetings(_ suite: TestSuite) {
@@ -348,7 +412,10 @@ enum MenuBarCalendarTests {
         defaults.set(false, forKey: DefaultsKey.menuBarCalendarEnabled)
         suite.expect(!MenuBarCalendarSupport.isEnabled(in: defaults), "its own switch turns it off")
 
-        suite.expect(MenuBarCalendarSupport.leadTime(in: defaults) == 60 * 60, "the lead time starts at an hour")
+        suite.expect(MenuBarCalendarSupport.leadTime(in: defaults) == .infinity,
+                     "by default the next event shows however far off it is")
+        defaults.set(60, forKey: DefaultsKey.menuBarCalendarLead)
+        suite.expect(MenuBarCalendarSupport.leadTime(in: defaults) == 60 * 60, "an hour's lead is kept")
         defaults.set(5_000, forKey: DefaultsKey.menuBarCalendarLead)
         suite.expect(MenuBarCalendarSupport.leadTime(in: defaults) == 720 * 60, "a stored lead is held to 12 hours")
         defaults.set(-3, forKey: DefaultsKey.menuBarCalendarLead)
@@ -361,7 +428,9 @@ enum MenuBarCalendarTests {
         suite.expect(MenuBarCalendarSupport.style(in: defaults) == .titleAndTime, "an unknown style falls back")
         defaults.set("timeOnly", forKey: DefaultsKey.menuBarCalendarStyle)
         suite.expect(MenuBarCalendarSupport.style(in: defaults) == .timeOnly, "the time-only style is kept")
-        suite.expect(MenuBarCalendarSupport.leadPresets.allSatisfy(MenuBarCalendarSupport.leadRange.contains)
+        suite.expect(MenuBarCalendarSupport.leadPresets.allSatisfy {
+                         $0 == MenuBarCalendarSupport.alwaysLead || MenuBarCalendarSupport.leadRange.contains($0) }
+                     && MenuBarCalendarSupport.leadMinutes(MenuBarCalendarSupport.alwaysLead) == MenuBarCalendarSupport.alwaysLead
                      && MenuBarCalendarSupport.titleLengthPresets.allSatisfy(MenuBarCalendarSupport.titleLengthRange.contains),
                      "every preset offered in Settings is inside its range")
 
@@ -419,7 +488,7 @@ enum MenuBarCalendarTests {
         for language in AppLanguage.allCases {
             let text = MenuBarCalendarStrings.localized(language)
             let all = Mirror(reflecting: text).children.compactMap { $0.value as? String }
-            suite.expect(all.count == 24 && all.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty },
+            suite.expect(all.count == 25 && all.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty },
                          "\(language.rawValue): every string is filled in")
             for (name, value) in [("startsIn", text.startsIn), ("timeLeft", text.timeLeft),
                                   ("then", text.then), ("join", text.join)] {

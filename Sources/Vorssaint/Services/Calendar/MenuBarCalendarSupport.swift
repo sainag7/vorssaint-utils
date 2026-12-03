@@ -54,8 +54,11 @@ struct MenuBarCalendarMeeting: Equatable, Sendable {
 enum MenuBarCalendarSupport {
     // MARK: Preferences
 
-    static let defaultLeadMinutes = 60
-    static let leadPresets = [15, 30, 60, 120, 240]
+    /// Stored for "Always": the next event shows however far off it is,
+    /// within the today-and-tomorrow the item reads.
+    static let alwaysLead = 0
+    static let defaultLeadMinutes = alwaysLead
+    static let leadPresets = [alwaysLead, 15, 30, 60, 120, 240]
     static let leadRange = 5...720
 
     static let defaultTitleLength = 24
@@ -76,12 +79,13 @@ enum MenuBarCalendarSupport {
     }
 
     static func leadMinutes(_ minutes: Int) -> Int {
-        min(leadRange.upperBound, max(leadRange.lowerBound, minutes))
+        minutes == alwaysLead ? alwaysLead : min(leadRange.upperBound, max(leadRange.lowerBound, minutes))
     }
 
+    /// Infinite for "Always".
     static func leadTime(in defaults: UserDefaults = .standard) -> TimeInterval {
-        let stored = defaults.object(forKey: DefaultsKey.menuBarCalendarLead) as? Int
-        return TimeInterval(leadMinutes(stored ?? defaultLeadMinutes) * 60)
+        let minutes = leadMinutes((defaults.object(forKey: DefaultsKey.menuBarCalendarLead) as? Int) ?? defaultLeadMinutes)
+        return minutes == alwaysLead ? .infinity : TimeInterval(minutes * 60)
     }
 
     static func titleLength(_ characters: Int) -> Int {
@@ -120,7 +124,7 @@ enum MenuBarCalendarSupport {
     // MARK: Choosing what to show
 
     /// The label for `now`, or nil when nothing is under way or due within
-    /// `leadTime`, which hides the item. All-day and skipped events never
+    /// `leadTime` (infinite for "Always"), which hides the item. All-day and skipped events never
     /// count. An event under way shows its time left for its whole length.
     static func label(_ events: [NotchCalendarEvent], now: Date, leadTime: TimeInterval,
                       skipped: Set<String> = []) -> MenuBarCalendarLabel? {
@@ -214,11 +218,27 @@ enum MenuBarCalendarSupport {
         return formatter.string(from: TimeInterval(max(0, minutes) * 60)) ?? "\(max(0, minutes))m"
     }
 
-    /// "in 14m", "26m left" or "now".
+    /// How far off a start is, short: minutes in the last hour ("14m"),
+    /// then whole hours rounded to the nearest ("4h"), then days and hours
+    /// ("1d 3h"). A start hours away needs no minute precision.
+    static func compactDurationText(minutes: Int, locale: Locale) -> String {
+        guard minutes >= 60 else { return durationText(minutes: minutes, locale: locale) }
+        let hours = max(1, Int((Double(minutes) / 60).rounded()))
+        let formatter = DateComponentsFormatter()
+        formatter.unitsStyle = .abbreviated
+        formatter.allowedUnits = [.day, .hour]
+        formatter.maximumUnitCount = 2
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        formatter.calendar = calendar
+        return formatter.string(from: TimeInterval(hours * 3600)) ?? "\(hours)h"
+    }
+
+    /// "in 14m", "in 4h", "26m left" or "now".
     static func timeText(_ label: MenuBarCalendarLabel, text: MenuBarCalendarStrings, locale: Locale) -> String {
         switch label.kind {
         case .starting: return text.now
-        case .upcoming: return String(format: text.startsIn, durationText(minutes: label.minutes, locale: locale))
+        case .upcoming: return String(format: text.startsIn, compactDurationText(minutes: label.minutes, locale: locale))
         case .ongoing: return String(format: text.timeLeft, durationText(minutes: label.minutes, locale: locale))
         }
     }
@@ -296,6 +316,7 @@ enum MenuBarCalendarSupport {
     static func readInterval(now: Date, leadTime: TimeInterval, calendar: Calendar = .current) -> DateInterval {
         let today = calendar.startOfDay(for: now)
         let dayAfter = calendar.date(byAdding: .day, value: 2, to: today) ?? now.addingTimeInterval(2 * 86_400)
+        guard leadTime.isFinite else { return DateInterval(start: today, end: dayAfter) }
         return DateInterval(start: today, end: max(dayAfter, now.addingTimeInterval(leadTime + 60)))
     }
 

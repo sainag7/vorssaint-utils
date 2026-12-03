@@ -53,8 +53,9 @@ struct MenuBarCalendarSettingsSection: View {
                 let minutes = MenuBarCalendarSupport.leadMinutes(lead)
                 Picker(text.lead, selection: Binding(get: { minutes }, set: { lead = $0 })) {
                     ForEach(Set(MenuBarCalendarSupport.leadPresets + [minutes]).sorted(), id: \.self) {
-                        Text(AgentFormat.duration(TimeInterval($0 * 60), locale: l10n.language.formattingLocale(),
-                                                  style: .short)).tag($0)
+                        Text($0 == MenuBarCalendarSupport.alwaysLead ? text.always
+                             : AgentFormat.duration(TimeInterval($0 * 60), locale: l10n.language.formattingLocale(),
+                                                    style: .short)).tag($0)
                     }
                 }
                 if permissions.calendarAccess == .fullAccess { NotchCalendarSelection() }
