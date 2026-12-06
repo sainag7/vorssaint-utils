@@ -18,6 +18,7 @@ struct NotchMixerView: View {
     @ObservedObject private var l10n = L10n.shared
     @AppStorage(DefaultsKey.mixerAppArrangement) private var arrangementValue = ""
     @AppStorage(DefaultsKey.mixerHideInactiveApps) private var hideInactiveApps = false
+    @AppStorage(DefaultsKey.mixerSpatialHeadTracking) private var headTracking = true
     @State private var showingOptions = false
     @State private var editingVolumeID: String?
     @State private var draggingAppID: String?
@@ -28,6 +29,11 @@ struct NotchMixerView: View {
     private var showsMicrophone: Bool { input.inputVolume != nil }
 
     private var arrangement: MixerAppArrangement { MixerAppArrangement(rawValue: arrangementValue) }
+    private var spatialStrings: SpatialAudioStrings { .localized(l10n.language) }
+    private var hasSpatialApps: Bool {
+        _ = mixer.spatialAudioRevision
+        return mixer.apps.contains { mixer.isSpatialAudioEnabled(for: $0) }
+    }
 
     /// The same order and the same hidden rows as the panel's list.
     private var apps: [MixerApp] {
@@ -60,9 +66,19 @@ struct NotchMixerView: View {
         // The output and the options sit in the island's top row, beside the
         // camera where they fit, so the rows take the whole page.
         .notchBand(leading: { NotchOutputDeviceMenu(inBand: true) }, trailing: {
-            NotchIconButton(symbol: showingOptions ? "xmark" : "slider.horizontal.3",
-                            title: showingOptions ? l10n.s.menuClose : l10n.s.keepAwakeOptions,
-                            selected: showingOptions, action: toggleOptions)
+            HStack(spacing: 2) {
+                // Head tracking sits beside the options while any app is
+                // spatialized, so it turns on and off without opening them.
+                if !showingOptions, hasSpatialApps {
+                    NotchIconButton(symbol: "rotate.3d", title: spatialStrings.headTracking,
+                                    selected: headTracking) {
+                        mixer.setSpatialHeadTracking(!headTracking)
+                    }
+                }
+                NotchIconButton(symbol: showingOptions ? "xmark" : "slider.horizontal.3",
+                                title: showingOptions ? l10n.s.menuClose : l10n.s.keepAwakeOptions,
+                                selected: showingOptions, action: toggleOptions)
+            }
         })
         .onAppear { mixer.refreshApps() }
         // Escape closes the options before the island.
@@ -200,7 +216,7 @@ private enum NotchMixerRowLayout {
     static let leading: CGFloat = 30
     static let name: CGFloat = 84
     static let percent: CGFloat = 44
-    static let trailing: CGFloat = 80
+    static let trailing: CGFloat = 104
     static let track: CGFloat = 20
 }
 
@@ -531,6 +547,18 @@ private struct NotchAppRow: View {
     private var strings: MixerFeatureStrings { FeatureStrings.mixer(l10n.language) }
     private var percent: Int { MixerRoutingSupport.displayPercent(forVolume: app.volume) }
     private var sharingStrings: MixerScreenSharingStrings { .localized(l10n.language) }
+    private var spatialStrings: SpatialAudioStrings { .localized(l10n.language) }
+    /// Read through the mixer so the row draws again when it changes.
+    private var spatial: Bool {
+        _ = mixer.spatialAudioRevision
+        return mixer.isSpatialAudioEnabled(for: app)
+    }
+    private var spatialHelp: String {
+        if spatial, let route = app.effectiveOutputDeviceUID, MixerRoutingSupport.isAirPlaySentinel(route) {
+            return spatialStrings.airPlayNote
+        }
+        return spatial ? spatialStrings.turnOff : spatialStrings.turnOn
+    }
     private var boosting: Bool { percent > 100 }
     private var muted: Bool { app.volume <= 0.001 }
     private var routed: Bool { !app.isBypassed && app.selectedOutputDeviceUID != nil }
@@ -577,8 +605,8 @@ private struct NotchAppRow: View {
         .accessibilityAction(named: Text(strings.moveDown)) { moveDown?() }
     }
 
-    /// Reset, mute and the menu keep fixed places, so a row that hides its
-    /// reset at 100% does not shift its neighbors.
+    /// Reset, spatial audio, mute and the menu keep fixed places, so a row
+    /// that hides its reset at 100% does not shift its neighbors.
     private var trailing: some View {
         HStack(spacing: 2) {
             if !app.isBypassed {
@@ -594,6 +622,19 @@ private struct NotchAppRow: View {
                 .disabled(percent == 100)
                 .help(l10n.s.mixerResetTooltip)
                 .accessibilityLabel(l10n.s.mixerResetTooltip)
+                Button { mixer.setSpatialAudio(!spatial, for: app) } label: {
+                    Image(systemName: "person.spatialaudio.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(spatial ? Color.white : Color.white.opacity(0.3))
+                        .frame(width: 24, height: 26)
+                        .background(.white.opacity(spatial ? 0.14 : 0),
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(NotchButtonStyle(cornerRadius: 5))
+                .help(spatialHelp)
+                .accessibilityLabel(spatialStrings.title)
+                .accessibilityAddTraits(spatial ? .isSelected : [])
                 Button { mixer.toggleMute(app) } label: {
                     Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: 11, weight: .medium))
@@ -672,6 +713,9 @@ private struct NotchAppRow: View {
         }
         if !app.isBypassed {
             if app.persistenceID != nil { Divider() }
+            Toggle(isOn: Binding(get: { spatial }, set: { mixer.setSpatialAudio($0, for: app) })) {
+                Label(spatialStrings.title, systemImage: "person.spatialaudio.fill")
+            }
             Picker(l10n.s.mixerOutputTooltip, selection: outputSelection) {
                 Text(l10n.s.mixerOutputDefault).tag(MixerRoutingSupport.systemDefaultSelectionID)
                 ForEach(mixer.outputDevices) { device in

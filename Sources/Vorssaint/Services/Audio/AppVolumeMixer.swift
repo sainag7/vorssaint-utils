@@ -115,6 +115,11 @@ final class AppVolumeMixer: ObservableObject {
     /// Apps kept out of the list (issue #300), including the Finder when its
     /// own toggle hides it, so the panel can offer to bring any of them back.
     @Published private(set) var hiddenApps: [MixerHiddenApp] = []
+    /// Moves whenever an app's spatial audio is turned on or off, so rows
+    /// that read `isSpatialAudioEnabled(for:)` draw again.
+    @Published private(set) var spatialAudioRevision = 0
+    /// Spatial audio for rows without a persistence id: this session only.
+    private var sessionSpatialAudio: Set<String> = []
 
     private var engines: [String: any GainEngine] = [:]
     /// Arbitrates the engine builds running off-main: it suppresses duplicate
@@ -1413,9 +1418,11 @@ final class AppVolumeMixer: ObservableObject {
             clearPermissionIfNoActiveAdjustments()
             return
         }
+        let spatial = spatialSettings(for: app, targetOutputDeviceUID: targetOutputDeviceUID)
         if let engine = engines[app.id],
            engine.tappedObjects == app.audioObjects,
            engine.outputDeviceUID == targetOutputDeviceUID,
+           engine.spatialRender == spatial?.render,
            !engine.requiresRebuild {
             engine.gain = MixerRoutingSupport.gain(forVolume: app.volume)
             return
@@ -1475,7 +1482,8 @@ final class AppVolumeMixer: ObservableObject {
         buildQueue.async { [weak self] in
             let engine = TapGainEngine(objects: app.audioObjects,
                                        gain: MixerRoutingSupport.gain(forVolume: app.volume),
-                                       outputDeviceUID: targetOutputDeviceUID)
+                                       outputDeviceUID: targetOutputDeviceUID,
+                                       spatialSettings: spatial)
             DispatchQueue.main.async {
                 guard let self else {
                     engine?.stop()
@@ -1548,6 +1556,8 @@ final class AppVolumeMixer: ObservableObject {
         }
         guard latestApp.audioObjects == engine.tappedObjects,
               latestApp.effectiveOutputDeviceUID == engine.outputDeviceUID,
+              engine.spatialRender == spatialSettings(
+                for: latestApp, targetOutputDeviceUID: engine.outputDeviceUID)?.render,
               appNeedsEngine(latestApp) else {
             engine.stop()
             applyRouting(for: latestApp)
@@ -1613,7 +1623,8 @@ final class AppVolumeMixer: ObservableObject {
             savedVolume: storedVolume(for: app.identity, saved: savedVolumes()),
             savedRouteUID: storedRoute(for: app.identity, saved: savedOutputDeviceUIDs()),
             defaultOutputDeviceUID: app.effectiveOutputDeviceUID,
-            universalOutputRouteUID: app.universalOutputRouteUID)
+            universalOutputRouteUID: app.universalOutputRouteUID,
+            spatialAudio: isSpatialAudioEnabled(for: app))
     }
 
     private func appNeedsEngine(_ app: MixerApp) -> Bool {
@@ -1626,7 +1637,8 @@ final class AppVolumeMixer: ObservableObject {
                                            selectedOutputDeviceUID: app.selectedOutputDeviceUID,
                                            targetOutputDeviceUID: app.effectiveOutputDeviceUID,
                                            defaultOutputDeviceUID: app.effectiveOutputDeviceUID,
-                                           universalOutputRouteUID: app.universalOutputRouteUID)
+                                           universalOutputRouteUID: app.universalOutputRouteUID,
+                                           spatialAudio: isSpatialAudioEnabled(for: app))
     }
 
     private func applyOutputRoute(to app: inout MixerApp,
@@ -2290,8 +2302,11 @@ final class AppVolumeMixer: ObservableObject {
             // and objects, so that clock is checked on its own. Only that:
             // an engine on a default the list hides is otherwise left alone.
             let clockIsGone = engine.clockDeviceUID.map { !listedUIDs.contains($0) } == true
+            let spatialChanged = engine.spatialRender != spatialSettings(
+                for: app, targetOutputDeviceUID: engine.outputDeviceUID)?.render
             guard engine.tappedObjects != app.audioObjects
                 || engine.outputDeviceUID != app.effectiveOutputDeviceUID
+                || spatialChanged
                 || !appNeedsEngine(app)
                 || clockIsGone else { continue }
 
@@ -2417,6 +2432,84 @@ final class AppVolumeMixer: ObservableObject {
         applyRouting(for: apps[index])
         clearPermissionIfNoActiveAdjustments()
         refreshApps()
+    }
+
+    // MARK: - Spatial audio
+
+    /// Whether the app's audio is re-rendered through Apple's spatial mixer.
+    /// An app whose audio is left untouched is never spatialized.
+    func isSpatialAudioEnabled(for app: MixerApp) -> Bool {
+        guard !app.isBypassed else { return false }
+        guard let id = app.persistenceID else { return sessionSpatialAudio.contains(app.id) }
+        return savedSpatialAudioApps().contains(id)
+    }
+
+    /// Turns an app's spatial audio on or off. The running tap is replaced
+    /// the way an output change replaces it: the new engine is built first,
+    /// so the app never falls back to its dry output in between.
+    func setSpatialAudio(_ enabled: Bool, for app: MixerApp) {
+        guard !app.isBypassed else { return }
+        if let id = app.persistenceID {
+            var saved = savedSpatialAudioApps()
+            if enabled { saved.insert(id) } else { saved.remove(id) }
+            if saved.isEmpty {
+                UserDefaults.standard.removeObject(forKey: DefaultsKey.mixerSpatialAudioApps)
+            } else {
+                UserDefaults.standard.set(saved.sorted(), forKey: DefaultsKey.mixerSpatialAudioApps)
+            }
+        } else if enabled {
+            sessionSpatialAudio.insert(app.id)
+        } else {
+            sessionSpatialAudio.remove(app.id)
+        }
+        spatialAudioRevision &+= 1
+        engineRecovery.clear(app.id)
+        applyRouting(for: apps.first(where: { $0.id == app.id }) ?? app)
+        clearPermissionIfNoActiveAdjustments()
+        reconcileEngines(with: apps)
+    }
+
+    var spatialHeadTracking: Bool {
+        UserDefaults.standard.bool(forKey: DefaultsKey.mixerSpatialHeadTracking)
+    }
+
+    var spatialRoomAmbience: Bool {
+        UserDefaults.standard.bool(forKey: DefaultsKey.mixerSpatialRoomAmbience)
+    }
+
+    /// Applies to every spatialized app at once, on the running render,
+    /// without rebuilding a tap.
+    func setSpatialHeadTracking(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.mixerSpatialHeadTracking)
+        spatialAudioRevision &+= 1
+        for engine in engines.values {
+            engine.setSpatialHeadTracking(enabled)
+        }
+    }
+
+    /// The room changes how the spatial mixer is laid out, so every
+    /// spatialized app gets a new engine, built before the old one stops.
+    func setSpatialRoomAmbience(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.mixerSpatialRoomAmbience)
+        spatialAudioRevision &+= 1
+        reconcileEngines(with: apps)
+    }
+
+    /// The render a spatialized app gets on `targetOutputDeviceUID`, or nil
+    /// when it plays dry there.
+    private func spatialSettings(for app: MixerApp, targetOutputDeviceUID: String?) -> SpatialAudioSettings? {
+        guard MixerRoutingSupport.rendersSpatialAudio(enabled: isSpatialAudioEnabled(for: app),
+                                                      targetOutputDeviceUID: targetOutputDeviceUID) else { return nil }
+        let device = outputDevices.first { $0.uid == targetOutputDeviceUID }
+        return SpatialAudioSettings(
+            outputKind: MixerRoutingSupport.spatialOutputKind(isHeadphones: device?.isHeadphones ?? false,
+                                                              tier: device?.priorityTier),
+            headTracking: spatialHeadTracking,
+            roomAmbience: spatialRoomAmbience)
+    }
+
+    private func savedSpatialAudioApps() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: DefaultsKey.mixerSpatialAudioApps) ?? [])
     }
 
     // MARK: - List visibility (issue #300)
@@ -3022,11 +3115,17 @@ private protocol GainEngine: AnyObject {
     /// unannounced, and corrects the tap's level for it. Unless `immediately`,
     /// at most once a second, however often it is asked.
     func refreshLevelCompensation(immediately: Bool)
+    /// The render an engine spatializes with, nil for one that plays dry.
+    var spatialRender: SpatialAudioRender? { get }
+    /// Switches head tracking on a running spatial render.
+    func setSpatialHeadTracking(_ enabled: Bool)
     func stop()
 }
 
 private extension GainEngine {
     var requiresRebuild: Bool { false }
+    var spatialRender: SpatialAudioRender? { nil }
+    func setSpatialHeadTracking(_ enabled: Bool) {}
 }
 
 /// Keeps a tap's level correct for the outputs its processes play to.
@@ -3564,13 +3663,23 @@ private final class TapGainEngine: GainEngine {
     private var ioProc: AudioDeviceIOProcID?
     private var configuration: MixerTapConfiguration?
     private var levelWatch: LevelCompensationWatch?
+    /// Apple's spatial mixer for an app the user spatialized. Nil when the
+    /// app plays dry, and when the unit could not be made: the app then
+    /// plays dry rather than not at all.
+    private var spatialRenderer: SpatialAudioRenderer?
+    let spatialRender: SpatialAudioRender?
 
-    init?(objects: [AudioObjectID], gain: Float, outputDeviceUID: String) {
+    init?(objects: [AudioObjectID], gain: Float, outputDeviceUID: String,
+          spatialSettings: SpatialAudioSettings? = nil) {
         tappedObjects = objects
         gainBox.value = min(max(gain, 0), Float(AppVolumeMixer.maxVolume))
         self.outputDeviceUID = outputDeviceUID
+        spatialRender = spatialSettings?.render
 
-        guard let capture = Self.createTap(objects: objects, outputDeviceUID: outputDeviceUID) else { return nil }
+        // The spatial mixer takes stereo, which only the stereo mixdown tap
+        // guarantees; a wide interface's own stream stays for dry apps.
+        guard let capture = Self.createTap(objects: objects, outputDeviceUID: outputDeviceUID,
+                                           allowDeviceStream: spatialSettings == nil) else { return nil }
         tapID = capture.id
         // Started before the aggregate, so its first read runs while the
         // aggregate is built. Every failure from here on calls stop().
@@ -3631,6 +3740,12 @@ private final class TapGainEngine: GainEngine {
         let release = releaseBox
         let cycles = cycleBox
         let tapChannels = capture.format.channels
+        if let spatialSettings, tapChannels == 2 {
+            spatialRenderer = SpatialAudioRenderer(sampleRate: sampleRate, settings: spatialSettings)
+        }
+        // Captured strongly: a weak load takes a runtime lock, which the
+        // audio thread must not. The IO proc goes before the renderer does.
+        let spatial = spatialRenderer
         guard AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggregateID, nil, { now, input, _, output, _ in
             let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             let outputBuffers = UnsafeMutableAudioBufferListPointer(output)
@@ -3655,9 +3770,13 @@ private final class TapGainEngine: GainEngine {
                 return
             }
             let gain = box.value * ramp.next(toward: compensation.value, hostTime: now.pointee.mHostTime)
+            // A spatialized app goes through Apple's spatial mixer first; its
+            // level, compensation and limiter then apply to what comes out.
+            let tapped = inputBuffers[tapIndex]
+            let source = spatial?.process(tapped) ?? tapped
             // `render` silences whatever it does not fill, so every path from
             // here on leaves the output written.
-            let frames = MixerRender.render(source: inputBuffers[tapIndex],
+            let frames = MixerRender.render(source: source,
                                             into: outputBuffers,
                                             gain: gain,
                                             rampingFrom: appliedGain)
@@ -3689,6 +3808,10 @@ private final class TapGainEngine: GainEngine {
     func refreshLevelCompensation(immediately: Bool) {
         levelWatch?.refresh(immediately: immediately)
         configuration?.refresh(immediately: immediately)
+    }
+
+    func setSpatialHeadTracking(_ enabled: Bool) {
+        spatialRenderer?.setHeadTracking(enabled)
     }
 
     /// Where the new rate is read, away from whatever thread the answer
@@ -3726,8 +3849,9 @@ private final class TapGainEngine: GainEngine {
         let source: MixerTapConfiguration.Source?
     }
 
-    private static func createTap(objects: [AudioObjectID], outputDeviceUID: String) -> Capture? {
-        let source = deviceStreamSource(objects: objects, outputDeviceUID: outputDeviceUID)
+    private static func createTap(objects: [AudioObjectID], outputDeviceUID: String,
+                                  allowDeviceStream: Bool) -> Capture? {
+        let source = allowDeviceStream ? deviceStreamSource(objects: objects, outputDeviceUID: outputDeviceUID) : nil
         if let source, let capture = createTap(objects: objects, deviceUID: outputDeviceUID, source: source) {
             return capture
         }
@@ -3804,6 +3928,7 @@ private final class TapGainEngine: GainEngine {
         configuration = nil
         levelWatch?.stop()
         levelWatch = nil
+        spatialRenderer = nil
 
         // `mutedWhenTapped` only suppresses the original output while the tap
         // is being read. Stop that read before returning so audio is handed

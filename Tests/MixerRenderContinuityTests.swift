@@ -21,6 +21,11 @@ enum MixerRenderContinuityTests {
         var canRender = true
     }
 
+    /// Stands in for `SpatialAudioRenderer` in the copied audio callback.
+    struct NoSpatialRender {
+        func process(_ source: AudioBuffer) -> AudioBuffer { source }
+    }
+
     final class Renderer {
         let box = FloatBox(1)
         let compensation = FloatBox(1)
@@ -31,6 +36,8 @@ enum MixerRenderContinuityTests {
         let configuration = Configuration()
         let tapChannels: Int
         let limiterBox: LimiterBox
+        /// Dry apps carry no spatial renderer; the copied callback reads this.
+        let spatial: NoSpatialRender? = nil
 
         init(tapChannels: Int = 2, channelCapacity: Int? = nil) {
             self.tapChannels = tapChannels

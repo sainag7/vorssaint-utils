@@ -74,6 +74,10 @@ enum MixerUniversalRoutingContract {
         }
         var lastAudibleVolume: [String: Double] = [:]
         func isUnity(_ value: Double) -> Bool { MixerRoutingSupport.isUnity(value) }
+        var spatialApps: Set<String> = []
+        func isSpatialAudioEnabled(for app: MixerApp) -> Bool {
+            !app.isBypassed && spatialApps.contains(app.persistenceID ?? app.id)
+        }
         func reconcileEngines(with apps: [MixerApp]) {}
         var sessionRoutes: [String: String] = [:]
         var sessionVolumes: [String: Double] = [:]
@@ -133,6 +137,25 @@ enum MixerUniversalRoutingContract {
                      && refreshed.first(where: { $0.ownerPid == 14271 })?.audioObjects == [101, 104]
                      && refreshed.first(where: { $0.ownerPid == 44794 })?.audioObjects == [103],
                      "rediscovery restores individual volumes and keeps the audio helper with Steam")
+    }
+
+    /// A spatialized app needs its tap even at 100 percent on the default
+    /// output, and an app the mixer must leave alone is never spatialized.
+    private static func spatialAudioRouting(_ suite: TestSuite) {
+        let mixer = Mixer()
+        mixer.volumes = [:]
+        defer { mixer.volumes = [:] }
+        let app = row("com.spotify.client", persistenceID: "com.spotify.client")
+        mixer.apps = [app]
+        suite.expect(!mixer.appNeedsEngine(app) && !mixer.rowMayBeTapped(app),
+                     "an untouched app at 100 percent is not tapped")
+        mixer.spatialApps = ["com.spotify.client"]
+        suite.expect(mixer.appNeedsEngine(app) && mixer.rowMayBeTapped(app),
+                     "turning on spatial audio taps the app at 100 percent")
+        let protected = row("com.hnc.Discord", persistenceID: "com.hnc.Discord", bypassed: true)
+        mixer.spatialApps.insert("com.hnc.Discord")
+        suite.expect(!mixer.appNeedsEngine(protected) && !mixer.rowMayBeTapped(protected),
+                     "an app protected from the mixer is never spatialized")
     }
 
     private static func callAudioCompatibility(_ suite: TestSuite) {
@@ -222,6 +245,7 @@ enum MixerUniversalRoutingContract {
         Preferences.standard.arrays = [:]
         distinctProcessVolumes(suite)
         callAudioCompatibility(suite)
+        spatialAudioRouting(suite)
         Mixer.deviceLists = [100: [10], 200: [20]]
         Mixer.reads = []; Mixer.writes = []; Mixer.writeStatus = noErr
         let wine = row()

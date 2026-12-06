@@ -396,6 +396,34 @@ enum MixerFeatureTests {
                                                    targetOutputDeviceUID: "BuiltInSpeakerDevice",
                                                    defaultOutputDeviceUID: "BuiltInSpeakerDevice"),
                "a persistent mixer row waits for an audio connection before building a tap")
+        suite.expect(MixerRoutingSupport.requiresEngine(volume: 1,
+                                                  selectedOutputDeviceUID: nil,
+                                                  targetOutputDeviceUID: "AirPods",
+                                                  defaultOutputDeviceUID: "AirPods",
+                                                  spatialAudio: true),
+               "a spatialized app at 100 percent on the default output is still tapped, to be spatialized")
+        suite.expect(!MixerRoutingSupport.requiresEngine(volume: 1,
+                                                   selectedOutputDeviceUID: nil,
+                                                   targetOutputDeviceUID: nil,
+                                                   defaultOutputDeviceUID: nil,
+                                                   spatialAudio: true),
+               "spatial audio with no output to play on builds nothing")
+        suite.expect(!MixerRoutingSupport.requiresEngine(hasAudioObjects: false, volume: 1,
+                                                   selectedOutputDeviceUID: nil,
+                                                   targetOutputDeviceUID: "AirPods",
+                                                   defaultOutputDeviceUID: "AirPods",
+                                                   spatialAudio: true),
+               "a spatialized row waits for an audio connection like any other")
+        suite.expect(!MixerRoutingSupport.rendersSpatialAudio(enabled: true,
+                                                        targetOutputDeviceUID: AirPlayRouteManager.airPlaySentinelUID)
+                     && MixerRoutingSupport.rendersSpatialAudio(enabled: true, targetOutputDeviceUID: "AirPods")
+                     && !MixerRoutingSupport.rendersSpatialAudio(enabled: false, targetOutputDeviceUID: "AirPods"),
+               "spatial audio renders on Mac outputs only, never into an AirPlay stream")
+        suite.expect(MixerRoutingSupport.spatialOutputKind(isHeadphones: true, tier: .builtIn) == .headphones
+                     && MixerRoutingSupport.spatialOutputKind(isHeadphones: false, tier: .builtIn) == .builtInSpeakers
+                     && MixerRoutingSupport.spatialOutputKind(isHeadphones: false, tier: .hardware) == .externalSpeakers
+                     && MixerRoutingSupport.spatialOutputKind(isHeadphones: false, tier: nil) == .externalSpeakers,
+               "headphones get the binaural render, the Mac's speakers theirs, every other output the external one")
 
         // The stereo mixdown tap divides by the channel pairs of the output the
         // app plays to, so the engine has to give that level back.
@@ -611,6 +639,11 @@ enum MixerFeatureTests {
                                                   savedRouteUID: "ExternalDisplay",
                                                   defaultOutputDeviceUID: "BuiltInSpeakerDevice"),
                "a row routed to another output is tapped")
+        suite.expect(MixerRoutingSupport.rowMayBeTapped(savedVolume: nil,
+                                                  savedRouteUID: nil,
+                                                  defaultOutputDeviceUID: "AirPods",
+                                                  spatialAudio: true),
+               "a row the user spatialized is tapped at 100 percent")
 
         var mixerBuilds = MixerEngineBuilds()
         suite.expect(mixerBuilds.isEmpty, "a mixer with nothing being built has no builds in flight")
@@ -835,7 +868,7 @@ enum MixerFeatureTests {
                      && levelWatch.contains("mScope: kAudioObjectPropertyScopeOutput")
                      && mixerCode.components(separatedBy: "LevelCompensationWatch.started(objects: objects)").count == 3,
                      "both engines follow the app to another output, on the scope the HAL announces it")
-        let engineInits = ["init?(objects: [AudioObjectID], gain: Float, outputDeviceUID: String)",
+        let engineInits = ["init?(objects: [AudioObjectID], gain: Float, outputDeviceUID: String,",
                            "init?(appID: String, objects: [AudioObjectID], gain: Float, clockDeviceUID: String)"]
             .map { signature in
                 mixerCode.range(of: signature).flatMap { start in

@@ -543,6 +543,46 @@ struct MixerSection: View {
 /// The options under the routing, shared with the island's mixer page so
 /// both surfaces offer the same switches: idle rows, the headphone guard, the
 /// precise roller, the output switcher and the hidden apps.
+/// The two switches every spatialized app shares. Each app's own spatial
+/// audio is turned on from its row; these apply to all of them at once, live.
+struct SpatialAudioControls: View {
+    @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var mixer = AppVolumeMixer.shared
+    @AppStorage(DefaultsKey.mixerSpatialHeadTracking) private var headTracking = true
+    @AppStorage(DefaultsKey.mixerSpatialRoomAmbience) private var roomAmbience = false
+    private var strings: SpatialAudioStrings { .localized(l10n.language) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label(strings.title, systemImage: "person.spatialaudio.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(strings.caption)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            option(strings.headTracking, caption: strings.headTrackingCaption,
+                   isOn: Binding(get: { headTracking }, set: { mixer.setSpatialHeadTracking($0) }))
+            option(strings.roomAmbience, caption: strings.roomAmbienceCaption,
+                   isOn: Binding(get: { roomAmbience }, set: { mixer.setSpatialRoomAmbience($0) }))
+        }
+    }
+
+    private func option(_ title: String, caption: String, isOn: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 11.5, weight: .medium))
+            Text(caption)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, 18)
+    }
+}
+
 struct MixerOptionsControls: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var mixer = AppVolumeMixer.shared
@@ -564,6 +604,7 @@ struct MixerOptionsControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if AppVolumeMixer.isSupported {
+                SpatialAudioControls()
                 inactiveAppsVisibilityToggle
             }
             headphoneDisconnectProtectionToggle
@@ -915,6 +956,18 @@ private struct MixerRow: View {
 
     private var arrangementStrings: MixerFeatureStrings { FeatureStrings.mixer(l10n.language) }
     private var sharingStrings: MixerScreenSharingStrings { .localized(l10n.language) }
+    private var spatialStrings: SpatialAudioStrings { .localized(l10n.language) }
+    /// Read through the mixer so the row draws again when it changes.
+    private var spatial: Bool {
+        _ = mixer.spatialAudioRevision
+        return mixer.isSpatialAudioEnabled(for: app)
+    }
+    private var spatialHelp: String {
+        if spatial, let route = app.effectiveOutputDeviceUID, MixerRoutingSupport.isAirPlaySentinel(route) {
+            return spatialStrings.airPlayNote
+        }
+        return spatial ? spatialStrings.turnOff : spatialStrings.turnOn
+    }
 
     /// Warm accent to flag the boost range, darkened in Light Mode for contrast.
     private var boostColor: Color { PanelMetricColor.orange(for: colorScheme) }
@@ -1014,6 +1067,19 @@ private struct MixerRow: View {
                         }
 
                         Button {
+                            mixer.setSpatialAudio(!spatial, for: app)
+                        } label: {
+                            Image(systemName: "person.spatialaudio.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(spatial ? Color.accentColor : Color.secondary.opacity(0.6))
+                                .frame(width: 16)
+                        }
+                        .buttonStyle(.plain)
+                        .help(spatialHelp)
+                        .accessibilityLabel(spatialStrings.title)
+                        .accessibilityAddTraits(spatial ? .isSelected : [])
+
+                        Button {
                             mixer.setVolume(1, for: app)
                         } label: {
                             Image(systemName: "arrow.counterclockwise")
@@ -1065,6 +1131,8 @@ private struct MixerRow: View {
                 Button(l10n.s.mixerHideFromList) {
                     mixer.hideFromList(app)
                 }
+            } else if !app.isBypassed {
+                spatialToggle
             }
         }
     }
@@ -1081,6 +1149,16 @@ private struct MixerRow: View {
                 get: { !app.isBypassed },
                 set: { mixer.setCallAppVolumeControl($0, for: app) }))
                 .help(sharingStrings.sharingWarning)
+        }
+        if !app.isBypassed {
+            Divider()
+            spatialToggle
+        }
+    }
+
+    private var spatialToggle: some View {
+        Toggle(isOn: Binding(get: { spatial }, set: { mixer.setSpatialAudio($0, for: app) })) {
+            Label(spatialStrings.title, systemImage: "person.spatialaudio.fill")
         }
     }
 
