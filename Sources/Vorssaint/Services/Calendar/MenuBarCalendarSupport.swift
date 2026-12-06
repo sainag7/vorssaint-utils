@@ -61,8 +61,8 @@ enum MenuBarCalendarSupport {
     static let leadPresets = [alwaysLead, 15, 30, 60, 120, 240]
     static let leadRange = 5...720
 
-    static let defaultTitleLength = 24
-    static let titleLengthPresets = [12, 18, 24, 32, 48]
+    static let defaultTitleLength = 16
+    static let titleLengthPresets = [12, 16, 20, 24, 32, 48]
     static let titleLengthRange = 6...80
 
     /// While an event has this long left and the next starts within the same

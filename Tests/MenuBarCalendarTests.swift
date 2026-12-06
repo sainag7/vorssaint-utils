@@ -420,7 +420,7 @@ enum MenuBarCalendarTests {
         suite.expect(MenuBarCalendarSupport.leadTime(in: defaults) == 720 * 60, "a stored lead is held to 12 hours")
         defaults.set(-3, forKey: DefaultsKey.menuBarCalendarLead)
         suite.expect(MenuBarCalendarSupport.leadTime(in: defaults) == 5 * 60, "and to at least 5 minutes")
-        suite.expect(MenuBarCalendarSupport.titleLength(in: defaults) == 24, "titles start at 24 characters")
+        suite.expect(MenuBarCalendarSupport.titleLength(in: defaults) == 16, "titles start at 16 characters")
         defaults.set(1, forKey: DefaultsKey.menuBarCalendarTitleLength)
         suite.expect(MenuBarCalendarSupport.titleLength(in: defaults) == 6, "a stored length is held in range")
         suite.expect(MenuBarCalendarSupport.style(in: defaults) == .titleAndTime, "the title shows by default")
