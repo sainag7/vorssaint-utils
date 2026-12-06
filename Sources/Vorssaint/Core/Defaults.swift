@@ -165,6 +165,9 @@ enum DefaultsKey {
     static let mixerSpatialAudioApps = "mixerSpatialAudioApps" // [persistence id] whose audio is re-rendered through Apple's spatial mixer
     static let mixerSpatialHeadTracking = "mixerSpatialHeadTracking" // AirPods head tracking for spatialized apps
     static let mixerSpatialRoomAmbience = "mixerSpatialRoomAmbience" // spatial mixer's room reverb instead of the dry render
+    static let mixerEqualizerApps = "mixerEqualizerApps" // JSON [persistence id: EqualizerCurve], each app's own equalizer
+    static let mixerEqualizerOutputs = "mixerEqualizerOutputs" // JSON [output UID: EqualizerCurve], under every app playing there
+    static let mixerEqualizerPresets = "mixerEqualizerPresets" // JSON [EqualizerUserPreset], presets the user saved
     static let mixerCallAppVolumeEnabled = "mixerCallAppVolumeEnabled" // bundle ids explicitly allowed to process call audio despite screen-sharing echo
     static let mixerUniversalOutputDevice = "mixerUniversalOutputDevice" // retired: all-apps output saved by 3.4.1 betas
     static let mixerShowFinder = "mixerShowFinder"

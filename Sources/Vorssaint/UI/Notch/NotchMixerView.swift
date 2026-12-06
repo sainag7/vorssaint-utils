@@ -20,6 +20,9 @@ struct NotchMixerView: View {
     @AppStorage(DefaultsKey.mixerHideInactiveApps) private var hideInactiveApps = false
     @AppStorage(DefaultsKey.mixerSpatialHeadTracking) private var headTracking = true
     @State private var showingOptions = false
+    /// The equalizer page in place of the rows: an app's curves, or the
+    /// current output's alone when opened from the options.
+    @State private var equalizer: NotchEqualizerPage?
     @State private var editingVolumeID: String?
     @State private var draggingAppID: String?
     @State private var dropTarget: MixerAppDropTarget?
@@ -30,6 +33,7 @@ struct NotchMixerView: View {
 
     private var arrangement: MixerAppArrangement { MixerAppArrangement(rawValue: arrangementValue) }
     private var spatialStrings: SpatialAudioStrings { .localized(l10n.language) }
+    private var equalizerStrings: EqualizerStrings { .localized(l10n.language) }
     private var hasSpatialApps: Bool {
         _ = mixer.spatialAudioRevision
         return mixer.apps.contains { mixer.isSpatialAudioEnabled(for: $0) }
@@ -46,8 +50,17 @@ struct NotchMixerView: View {
 
     var body: some View {
         Group {
-            if showingOptions {
-                NotchMixerOptions(editingVolumeID: $editingVolumeID)
+            if let equalizer {
+                let app = equalizer.appID.flatMap { id in mixer.apps.first { $0.id == id } }
+                EqualizerEditor(app: app,
+                                outputUID: app?.effectiveOutputDeviceUID ?? mixer.currentOutputDeviceUID,
+                                scope: app == nil ? .output : .app, dark: true)
+                    .id(equalizer)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if showingOptions {
+                NotchMixerOptions(editingVolumeID: $editingVolumeID, openOutputEqualizer: {
+                    openEqualizer(NotchEqualizerPage(appID: nil))
+                })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 // The output and microphone stay put; only the apps scroll.
@@ -65,26 +78,43 @@ struct NotchMixerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // The output and the options sit in the island's top row, beside the
         // camera where they fit, so the rows take the whole page.
-        .notchBand(leading: { NotchOutputDeviceMenu(inBand: true) }, trailing: {
+        .notchBand(leading: {
+            if equalizer != nil {
+                HStack(spacing: 4) {
+                    NotchIconButton(symbol: "chevron.left", title: equalizerStrings.back, action: closeLayer)
+                    Text(equalizerStrings.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
+                }
+            } else {
+                NotchOutputDeviceMenu(inBand: true)
+            }
+        }, trailing: {
             HStack(spacing: 2) {
                 // Head tracking sits beside the options while any app is
                 // spatialized, so it turns on and off without opening them.
-                if !showingOptions, hasSpatialApps {
+                if equalizer == nil, !showingOptions, hasSpatialApps {
                     NotchIconButton(symbol: "rotate.3d", title: spatialStrings.headTracking,
                                     selected: headTracking) {
                         mixer.setSpatialHeadTracking(!headTracking)
                     }
                 }
-                NotchIconButton(symbol: showingOptions ? "xmark" : "slider.horizontal.3",
-                                title: showingOptions ? l10n.s.menuClose : l10n.s.keepAwakeOptions,
-                                selected: showingOptions, action: toggleOptions)
+                if equalizer == nil {
+                    NotchIconButton(symbol: showingOptions ? "xmark" : "slider.horizontal.3",
+                                    title: showingOptions ? l10n.s.menuClose : l10n.s.keepAwakeOptions,
+                                    selected: showingOptions, action: toggleOptions)
+                }
             }
         })
         .onAppear { mixer.refreshApps() }
-        // Escape closes the options before the island.
-        .onChange(of: showingOptions) { _, showing in
+        // Escape closes the equalizer or the options before the island.
+        .onChange(of: showingOptions || equalizer != nil) { _, layered in
             guard !preview else { return }
-            NotchService.shared.setPageLayer(.mixer, close: showing ? closeOptions : nil)
+            NotchService.shared.setPageLayer(.mixer, close: layered ? closeLayer : nil)
+        }
+        // An app that quits takes its equalizer page with it.
+        .onChange(of: mixer.apps.map(\.id)) { _, ids in
+            if let id = equalizer?.appID, !ids.contains(id) { closeLayer() }
         }
         .onDisappear { if !preview { NotchService.shared.setPageLayer(.mixer, close: nil) } }
     }
@@ -94,10 +124,22 @@ struct NotchMixerView: View {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showingOptions.toggle() }
     }
 
-    /// What Escape does: it only ever closes the options.
-    private func closeOptions() {
+    /// What Escape and the back button do: the equalizer goes back to where
+    /// it was opened from, and the options close.
+    private func closeLayer() {
         editingVolumeID = nil
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showingOptions = false }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            if equalizer != nil {
+                equalizer = nil
+            } else {
+                showingOptions = false
+            }
+        }
+    }
+
+    private func openEqualizer(_ page: NotchEqualizerPage) {
+        editingVolumeID = nil
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { equalizer = page }
     }
 
     @ViewBuilder private var desk: some View {
@@ -116,6 +158,7 @@ struct NotchMixerView: View {
                         NotchAppRow(app: app, editingVolumeID: $editingVolumeID,
                                     isPinned: arrangement.isPinned(app.persistenceID),
                                     togglePin: { updateArrangement { $0.togglePin(app.persistenceID ?? "") } },
+                                    openEqualizer: { openEqualizer(NotchEqualizerPage(appID: app.id)) },
                                     moveUp: moveAction(for: app, offset: -1, ids: ids),
                                     moveDown: moveAction(for: app, offset: 1, ids: ids))
                             .modifier(MixerAppReorderModifier(
@@ -216,7 +259,7 @@ private enum NotchMixerRowLayout {
     static let leading: CGFloat = 30
     static let name: CGFloat = 84
     static let percent: CGFloat = 44
-    static let trailing: CGFloat = 104
+    static let trailing: CGFloat = 130
     static let track: CGFloat = 20
 }
 
@@ -386,8 +429,15 @@ private struct NotchOutputDeviceMenu: View {
 /// Everything the desk leaves out, in one list that scrolls down: where the
 /// output, sound effects and the microphone go, the microphone's level, and
 /// the panel's options under them.
+/// Which equalizer the mixer page shows: an app's (`appID`), or the current
+/// output's alone.
+private struct NotchEqualizerPage: Hashable {
+    let appID: String?
+}
+
 private struct NotchMixerOptions: View {
     @Binding var editingVolumeID: String?
+    let openOutputEqualizer: () -> Void
     @ObservedObject private var mixer = AppVolumeMixer.shared
     @ObservedObject private var input = AudioInputDeviceManager.shared
     @ObservedObject private var audioPriority = AudioPriorityService.shared
@@ -437,7 +487,7 @@ private struct NotchMixerOptions: View {
                     microphone
                 }
                 Divider().overlay(.white.opacity(0.12))
-                MixerOptionsControls()
+                MixerOptionsControls(openOutputEqualizer: openOutputEqualizer)
             }
             .padding(.trailing, 4)
             .padding(.bottom, 4)
@@ -540,6 +590,7 @@ private struct NotchAppRow: View {
     @Binding var editingVolumeID: String?
     let isPinned: Bool
     let togglePin: () -> Void
+    let openEqualizer: () -> Void
     let moveUp: (() -> Void)?
     let moveDown: (() -> Void)?
     @ObservedObject private var mixer = AppVolumeMixer.shared
@@ -548,6 +599,11 @@ private struct NotchAppRow: View {
     private var percent: Int { MixerRoutingSupport.displayPercent(forVolume: app.volume) }
     private var sharingStrings: MixerScreenSharingStrings { .localized(l10n.language) }
     private var spatialStrings: SpatialAudioStrings { .localized(l10n.language) }
+    private var equalizerStrings: EqualizerStrings { .localized(l10n.language) }
+    private var equalized: Bool {
+        _ = mixer.equalizerRevision
+        return mixer.hasEqualizer(for: app)
+    }
     /// Read through the mixer so the row draws again when it changes.
     private var spatial: Bool {
         _ = mixer.spatialAudioRevision
@@ -605,7 +661,7 @@ private struct NotchAppRow: View {
         .accessibilityAction(named: Text(strings.moveDown)) { moveDown?() }
     }
 
-    /// Reset, spatial audio, mute and the menu keep fixed places, so a row
+    /// Reset, equalizer, spatial audio, mute and the menu keep fixed places, so a row
     /// that hides its reset at 100% does not shift its neighbors.
     private var trailing: some View {
         HStack(spacing: 2) {
@@ -622,6 +678,19 @@ private struct NotchAppRow: View {
                 .disabled(percent == 100)
                 .help(l10n.s.mixerResetTooltip)
                 .accessibilityLabel(l10n.s.mixerResetTooltip)
+                Button(action: openEqualizer) {
+                    Image(systemName: "slider.vertical.3")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(equalized ? Color.white : Color.white.opacity(0.3))
+                        .frame(width: 24, height: 26)
+                        .background(.white.opacity(equalized ? 0.14 : 0),
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(NotchButtonStyle(cornerRadius: 5))
+                .help(equalizerStrings.title)
+                .accessibilityLabel(equalizerStrings.title)
+                .accessibilityAddTraits(equalized ? .isSelected : [])
                 Button { mixer.setSpatialAudio(!spatial, for: app) } label: {
                     Image(systemName: "person.spatialaudio.fill")
                         .font(.system(size: 11, weight: .medium))
@@ -715,6 +784,9 @@ private struct NotchAppRow: View {
             if app.persistenceID != nil { Divider() }
             Toggle(isOn: Binding(get: { spatial }, set: { mixer.setSpatialAudio($0, for: app) })) {
                 Label(spatialStrings.title, systemImage: "person.spatialaudio.fill")
+            }
+            Button(action: openEqualizer) {
+                Label(equalizerStrings.openEditor, systemImage: "slider.vertical.3")
             }
             Picker(l10n.s.mixerOutputTooltip, selection: outputSelection) {
                 Text(l10n.s.mixerOutputDefault).tag(MixerRoutingSupport.systemDefaultSelectionID)

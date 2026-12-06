@@ -515,12 +515,23 @@ enum MixerRoutingSupport {
         return tier == .builtIn ? .builtInSpeakers : .externalSpeakers
     }
 
-    /// Spatial audio is rendered inside the app's tap on a Mac output. An app
-    /// sent to an AirPlay speaker streams its dry audio instead, so a spatial
-    /// choice neither asks for a tap there nor changes the engine it gets.
+    /// Spatial audio (and the equalizer, which goes through the same gate) is
+    /// rendered inside the app's tap on a Mac output. An app sent to an
+    /// AirPlay speaker streams its dry audio instead, so the choice neither
+    /// asks for a tap there nor changes the engine it gets.
     static func rendersSpatialAudio(enabled: Bool, targetOutputDeviceUID: String?) -> Bool {
         guard enabled, let targetOutputDeviceUID else { return false }
         return !isAirPlaySentinel(targetOutputDeviceUID)
+    }
+
+    /// An app's own curve taps it like a volume change does. An output's
+    /// curve taps the apps that play there, from when they first play: an
+    /// app that only sits in the list is left alone, and one already tapped
+    /// keeps its tap through a pause instead of losing the curve each time.
+    static func equalizerNeedsTap(appCurveIsActive: Bool, outputCurveIsActive: Bool,
+                                  isPlaying: Bool, isTapped: Bool) -> Bool {
+        if appCurveIsActive { return true }
+        return outputCurveIsActive && (isPlaying || isTapped)
     }
 
     static func outputLooksLikeHeadphones(name: String,
@@ -558,12 +569,15 @@ enum MixerRoutingSupport {
                                targetOutputDeviceUID: String?,
                                defaultOutputDeviceUID: String?,
                                universalOutputRouteUID: String? = nil,
-                               spatialAudio: Bool = false) -> Bool {
+                               spatialAudio: Bool = false,
+                               equalizer: Bool = false) -> Bool {
         guard hasAudioObjects else { return false }
         guard let targetOutputDeviceUID else { return false }
         if !isUnity(volume) { return true }
-        // Spatial audio is rendered by the tap itself, even at 100%.
+        // Spatial audio and the equalizer are rendered by the tap itself,
+        // even at 100%.
         if rendersSpatialAudio(enabled: spatialAudio, targetOutputDeviceUID: targetOutputDeviceUID) { return true }
+        if rendersSpatialAudio(enabled: equalizer, targetOutputDeviceUID: targetOutputDeviceUID) { return true }
         if let selectedOutputDeviceUID {
             // An explicit route still matters when it happens to be the
             // system default: a Wine game may keep its old device open.
@@ -574,17 +588,18 @@ enum MixerRoutingSupport {
     }
 
     /// The last gate before a tap is built: a row is tapped only when the user
-    /// adjusted its volume, chose its output, turned on its spatial audio, or asked to move all audio to an
+    /// adjusted its volume, chose its output, turned on its spatial audio or an equalizer curve, or asked to move all audio to an
     /// output that this process did not follow. Merely listing an app never
     /// makes it part of a tap.
     static func rowMayBeTapped(savedVolume: Double?,
                                savedRouteUID: String?,
                                defaultOutputDeviceUID: String?,
                                universalOutputRouteUID: String? = nil,
-                               spatialAudio: Bool = false) -> Bool {
+                               spatialAudio: Bool = false,
+                               equalizer: Bool = false) -> Bool {
         if let savedVolume, !isUnity(savedVolume) { return true }
         if savedRouteUID != nil { return true }
-        if spatialAudio { return true }
+        if spatialAudio || equalizer { return true }
         guard let universalOutputRouteUID else { return false }
         return universalOutputRouteUID == defaultOutputDeviceUID
     }

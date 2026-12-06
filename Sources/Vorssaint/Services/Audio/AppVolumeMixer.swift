@@ -120,6 +120,11 @@ final class AppVolumeMixer: ObservableObject {
     @Published private(set) var spatialAudioRevision = 0
     /// Spatial audio for rows without a persistence id: this session only.
     private var sessionSpatialAudio: Set<String> = []
+    /// Moves whenever an equalizer curve or a saved preset changes, so the
+    /// rows' buttons and the equalizer pages draw again.
+    @Published private(set) var equalizerRevision = 0
+    /// Curves for rows without a persistence id: this session only.
+    private var sessionEqualizerCurves: [String: EqualizerCurve] = [:]
 
     private var engines: [String: any GainEngine] = [:]
     /// Arbitrates the engine builds running off-main: it suppresses duplicate
@@ -1425,6 +1430,7 @@ final class AppVolumeMixer: ObservableObject {
            engine.spatialRender == spatial?.render,
            !engine.requiresRebuild {
             engine.gain = MixerRoutingSupport.gain(forVolume: app.volume)
+            engine.setEqualizer(equalizerCurves(for: app, targetOutputDeviceUID: targetOutputDeviceUID))
             return
         }
         if let delay = configurationRepairDelay(for: app.id) {
@@ -1479,11 +1485,13 @@ final class AppVolumeMixer: ObservableObject {
             return
         }
 
+        let equalizer = equalizerCurves(for: app, targetOutputDeviceUID: targetOutputDeviceUID)
         buildQueue.async { [weak self] in
             let engine = TapGainEngine(objects: app.audioObjects,
                                        gain: MixerRoutingSupport.gain(forVolume: app.volume),
                                        outputDeviceUID: targetOutputDeviceUID,
-                                       spatialSettings: spatial)
+                                       spatialSettings: spatial,
+                                       equalizer: equalizer)
             DispatchQueue.main.async {
                 guard let self else {
                     engine?.stop()
@@ -1564,6 +1572,8 @@ final class AppVolumeMixer: ObservableObject {
             return
         }
         engine.gain = MixerRoutingSupport.gain(forVolume: latestApp.volume)
+        // A curve moved while the engine was being built.
+        engine.setEqualizer(equalizerCurves(for: latestApp, targetOutputDeviceUID: engine.outputDeviceUID))
         configurationRepairs.removeValue(forKey: id)
         let previous = engines.updateValue(engine, forKey: id)
         engineChangeAt[id] = CFAbsoluteTimeGetCurrent()
@@ -1624,7 +1634,8 @@ final class AppVolumeMixer: ObservableObject {
             savedRouteUID: storedRoute(for: app.identity, saved: savedOutputDeviceUIDs()),
             defaultOutputDeviceUID: app.effectiveOutputDeviceUID,
             universalOutputRouteUID: app.universalOutputRouteUID,
-            spatialAudio: isSpatialAudioEnabled(for: app))
+            spatialAudio: isSpatialAudioEnabled(for: app),
+            equalizer: equalizerNeedsTap(app))
     }
 
     private func appNeedsEngine(_ app: MixerApp) -> Bool {
@@ -1638,7 +1649,8 @@ final class AppVolumeMixer: ObservableObject {
                                            targetOutputDeviceUID: app.effectiveOutputDeviceUID,
                                            defaultOutputDeviceUID: app.effectiveOutputDeviceUID,
                                            universalOutputRouteUID: app.universalOutputRouteUID,
-                                           spatialAudio: isSpatialAudioEnabled(for: app))
+                                           spatialAudio: isSpatialAudioEnabled(for: app),
+                                           equalizer: equalizerNeedsTap(app))
     }
 
     private func applyOutputRoute(to app: inout MixerApp,
@@ -2512,6 +2524,121 @@ final class AppVolumeMixer: ObservableObject {
         Set(UserDefaults.standard.stringArray(forKey: DefaultsKey.mixerSpatialAudioApps) ?? [])
     }
 
+    // MARK: - Equalizer
+
+    /// The app's own curve: flat until the user shapes it.
+    func equalizerCurve(for app: MixerApp) -> EqualizerCurve {
+        guard !app.isBypassed else { return .flat }
+        guard let id = app.persistenceID else { return sessionEqualizerCurves[app.id] ?? .flat }
+        return EqualizerSupport.decodeCurves(
+            UserDefaults.standard.string(forKey: DefaultsKey.mixerEqualizerApps))[id] ?? .flat
+    }
+
+    /// Whether the app's own curve changes its sound, for its row's button.
+    func hasEqualizer(for app: MixerApp) -> Bool {
+        equalizerCurve(for: app).isActive
+    }
+
+    func setEqualizerCurve(_ curve: EqualizerCurve, for app: MixerApp) {
+        guard !app.isBypassed else { return }
+        if let id = app.persistenceID {
+            var saved = EqualizerSupport.decodeCurves(
+                UserDefaults.standard.string(forKey: DefaultsKey.mixerEqualizerApps))
+            saved[id] = curve
+            storeCurves(saved, forKey: DefaultsKey.mixerEqualizerApps)
+        } else {
+            sessionEqualizerCurves[app.id] = curve
+        }
+        equalizerChanged(affecting: apps.filter { $0.id == app.id })
+    }
+
+    /// The curve every app playing on the output gets beneath its own.
+    func outputEqualizerCurve(forDeviceUID uid: String) -> EqualizerCurve {
+        EqualizerSupport.decodeCurves(
+            UserDefaults.standard.string(forKey: DefaultsKey.mixerEqualizerOutputs))[uid] ?? .flat
+    }
+
+    func setOutputEqualizerCurve(_ curve: EqualizerCurve, forDeviceUID uid: String) {
+        guard !MixerRoutingSupport.isAirPlaySentinel(uid) else { return }
+        var saved = EqualizerSupport.decodeCurves(
+            UserDefaults.standard.string(forKey: DefaultsKey.mixerEqualizerOutputs))
+        saved[uid] = curve
+        storeCurves(saved, forKey: DefaultsKey.mixerEqualizerOutputs)
+        equalizerChanged(affecting: apps.filter { $0.effectiveOutputDeviceUID == uid })
+    }
+
+    var equalizerUserPresets: [EqualizerUserPreset] {
+        EqualizerSupport.decodeUserPresets(UserDefaults.standard.string(forKey: DefaultsKey.mixerEqualizerPresets))
+    }
+
+    /// Saves the bands under a name; a name already taken is replaced.
+    @discardableResult
+    func saveEqualizerPreset(named name: String, gains: [Double]) -> EqualizerUserPreset? {
+        guard let name = EqualizerSupport.presetName(name) else { return nil }
+        var presets = equalizerUserPresets
+        let preset: EqualizerUserPreset
+        if let index = presets.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+            presets[index].gains = EqualizerCurve.normalizedGains(gains)
+            preset = presets[index]
+        } else {
+            preset = EqualizerUserPreset(id: UUID().uuidString, name: name,
+                                         gains: EqualizerCurve.normalizedGains(gains))
+            presets.append(preset)
+        }
+        storeUserPresets(presets)
+        return preset
+    }
+
+    /// Curves already set from the preset keep their bands.
+    func deleteEqualizerPreset(id: String) {
+        storeUserPresets(equalizerUserPresets.filter { $0.id != id })
+    }
+
+    private func storeUserPresets(_ presets: [EqualizerUserPreset]) {
+        if let raw = EqualizerSupport.encodeUserPresets(presets) {
+            UserDefaults.standard.set(raw, forKey: DefaultsKey.mixerEqualizerPresets)
+        } else {
+            UserDefaults.standard.removeObject(forKey: DefaultsKey.mixerEqualizerPresets)
+        }
+        equalizerRevision &+= 1
+    }
+
+    private func storeCurves(_ curves: [String: EqualizerCurve], forKey key: String) {
+        if let raw = EqualizerSupport.encodeCurves(curves) {
+            UserDefaults.standard.set(raw, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    /// Running engines take a new curve live; an app that now needs a tap,
+    /// or no longer does, is routed again.
+    private func equalizerChanged(affecting changed: [MixerApp]) {
+        equalizerRevision &+= 1
+        for app in changed {
+            engineRecovery.clear(app.id)
+            applyRouting(for: app)
+        }
+        clearPermissionIfNoActiveAdjustments()
+        reconcileEngines(with: apps)
+    }
+
+    /// The output's curve and the app's own, as the app's tap plays them.
+    private func equalizerCurves(for app: MixerApp, targetOutputDeviceUID: String?) -> EqualizerCurves {
+        guard !app.isBypassed, let targetOutputDeviceUID,
+              !MixerRoutingSupport.isAirPlaySentinel(targetOutputDeviceUID) else { return EqualizerCurves() }
+        return EqualizerCurves(output: outputEqualizerCurve(forDeviceUID: targetOutputDeviceUID),
+                               app: equalizerCurve(for: app))
+    }
+
+    private func equalizerNeedsTap(_ app: MixerApp) -> Bool {
+        let curves = equalizerCurves(for: app, targetOutputDeviceUID: app.effectiveOutputDeviceUID)
+        return MixerRoutingSupport.equalizerNeedsTap(appCurveIsActive: curves.app?.isActive == true,
+                                                     outputCurveIsActive: curves.output?.isActive == true,
+                                                     isPlaying: app.isPlaying,
+                                                     isTapped: engines[app.id] != nil)
+    }
+
     // MARK: - List visibility (issue #300)
 
     /// Takes a row out of the list. Its saved volume and route are kept for
@@ -3119,6 +3246,8 @@ private protocol GainEngine: AnyObject {
     var spatialRender: SpatialAudioRender? { get }
     /// Switches head tracking on a running spatial render.
     func setSpatialHeadTracking(_ enabled: Bool)
+    /// Hands new equalizer curves to the running render.
+    func setEqualizer(_ curves: EqualizerCurves)
     func stop()
 }
 
@@ -3126,6 +3255,7 @@ private extension GainEngine {
     var requiresRebuild: Bool { false }
     var spatialRender: SpatialAudioRender? { nil }
     func setSpatialHeadTracking(_ enabled: Bool) {}
+    func setEqualizer(_ curves: EqualizerCurves) {}
 }
 
 /// Keeps a tap's level correct for the outputs its processes play to.
@@ -3668,9 +3798,13 @@ private final class TapGainEngine: GainEngine {
     /// plays dry rather than not at all.
     private var spatialRenderer: SpatialAudioRenderer?
     let spatialRender: SpatialAudioRender?
+    /// The output's and the app's equalizer curves. Made for every engine,
+    /// so a curve turned on later plays without a new tap; it passes the
+    /// sound through untouched until a curve changes something.
+    private var equalizerFilter: EqualizerFilter?
 
     init?(objects: [AudioObjectID], gain: Float, outputDeviceUID: String,
-          spatialSettings: SpatialAudioSettings? = nil) {
+          spatialSettings: SpatialAudioSettings? = nil, equalizer: EqualizerCurves = EqualizerCurves()) {
         tappedObjects = objects
         gainBox.value = min(max(gain, 0), Float(AppVolumeMixer.maxVolume))
         self.outputDeviceUID = outputDeviceUID
@@ -3743,9 +3877,11 @@ private final class TapGainEngine: GainEngine {
         if let spatialSettings, tapChannels == 2 {
             spatialRenderer = SpatialAudioRenderer(sampleRate: sampleRate, settings: spatialSettings)
         }
+        equalizerFilter = EqualizerFilter(sampleRate: sampleRate, channels: tapChannels, curves: equalizer)
         // Captured strongly: a weak load takes a runtime lock, which the
         // audio thread must not. The IO proc goes before the renderer does.
         let spatial = spatialRenderer
+        let equalizer = equalizerFilter
         guard AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggregateID, nil, { now, input, _, output, _ in
             let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             let outputBuffers = UnsafeMutableAudioBufferListPointer(output)
@@ -3770,10 +3906,12 @@ private final class TapGainEngine: GainEngine {
                 return
             }
             let gain = box.value * ramp.next(toward: compensation.value, hostTime: now.pointee.mHostTime)
-            // A spatialized app goes through Apple's spatial mixer first; its
-            // level, compensation and limiter then apply to what comes out.
+            // A spatialized app goes through Apple's spatial mixer first, then
+            // its equalizer curves; its level, compensation and limiter then
+            // apply to what comes out.
             let tapped = inputBuffers[tapIndex]
-            let source = spatial?.process(tapped) ?? tapped
+            let spatialized = spatial?.process(tapped) ?? tapped
+            let source = equalizer?.process(spatialized) ?? spatialized
             // `render` silences whatever it does not fill, so every path from
             // here on leaves the output written.
             let frames = MixerRender.render(source: source,
@@ -3812,6 +3950,10 @@ private final class TapGainEngine: GainEngine {
 
     func setSpatialHeadTracking(_ enabled: Bool) {
         spatialRenderer?.setHeadTracking(enabled)
+    }
+
+    func setEqualizer(_ curves: EqualizerCurves) {
+        equalizerFilter?.update(curves)
     }
 
     /// Where the new rate is read, away from whatever thread the answer
@@ -3929,6 +4071,7 @@ private final class TapGainEngine: GainEngine {
         levelWatch?.stop()
         levelWatch = nil
         spatialRenderer = nil
+        equalizerFilter = nil
 
         // `mutedWhenTapped` only suppresses the original output while the tap
         // is being read. Stop that read before returning so audio is handed

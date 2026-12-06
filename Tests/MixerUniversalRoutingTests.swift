@@ -78,6 +78,10 @@ enum MixerUniversalRoutingContract {
         func isSpatialAudioEnabled(for app: MixerApp) -> Bool {
             !app.isBypassed && spatialApps.contains(app.persistenceID ?? app.id)
         }
+        var equalizedApps: Set<String> = []
+        func equalizerNeedsTap(_ app: MixerApp) -> Bool {
+            !app.isBypassed && equalizedApps.contains(app.persistenceID ?? app.id)
+        }
         func reconcileEngines(with apps: [MixerApp]) {}
         var sessionRoutes: [String: String] = [:]
         var sessionVolumes: [String: Double] = [:]
@@ -156,6 +160,23 @@ enum MixerUniversalRoutingContract {
         mixer.spatialApps.insert("com.hnc.Discord")
         suite.expect(!mixer.appNeedsEngine(protected) && !mixer.rowMayBeTapped(protected),
                      "an app protected from the mixer is never spatialized")
+    }
+
+    /// An app with an equalizer curve needs its tap at 100 percent on the
+    /// default output, except on AirPlay, where the curve does not apply.
+    private static func equalizerRouting(_ suite: TestSuite) {
+        let mixer = Mixer()
+        mixer.volumes = [:]
+        defer { mixer.volumes = [:] }
+        let app = row("com.spotify.client", persistenceID: "com.spotify.client")
+        mixer.apps = [app]
+        suite.expect(!mixer.appNeedsEngine(app), "an app without a curve at 100 percent is not tapped")
+        mixer.equalizedApps = ["com.spotify.client"]
+        suite.expect(mixer.appNeedsEngine(app) && mixer.rowMayBeTapped(app),
+                     "an equalizer curve taps the app at 100 percent")
+        var airPlay = app
+        airPlay.effectiveOutputDeviceUID = AirPlayRouteManager.airPlaySentinelUID
+        suite.expect(!mixer.appNeedsEngine(airPlay), "an equalizer curve does not tap an app on AirPlay")
     }
 
     private static func callAudioCompatibility(_ suite: TestSuite) {
@@ -246,6 +267,7 @@ enum MixerUniversalRoutingContract {
         distinctProcessVolumes(suite)
         callAudioCompatibility(suite)
         spatialAudioRouting(suite)
+        equalizerRouting(suite)
         Mixer.deviceLists = [100: [10], 200: [20]]
         Mixer.reads = []; Mixer.writes = []; Mixer.writeStatus = noErr
         let wine = row()

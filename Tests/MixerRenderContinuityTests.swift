@@ -26,6 +26,11 @@ enum MixerRenderContinuityTests {
         func process(_ source: AudioBuffer) -> AudioBuffer { source }
     }
 
+    /// Stands in for `EqualizerFilter` in the copied audio callback.
+    struct NoEqualizer {
+        func process(_ source: AudioBuffer) -> AudioBuffer { source }
+    }
+
     final class Renderer {
         let box = FloatBox(1)
         let compensation = FloatBox(1)
@@ -38,6 +43,8 @@ enum MixerRenderContinuityTests {
         let limiterBox: LimiterBox
         /// Dry apps carry no spatial renderer; the copied callback reads this.
         let spatial: NoSpatialRender? = nil
+        /// A flat curve hands the source back; the copied callback reads this.
+        let equalizer: NoEqualizer? = nil
 
         init(tapChannels: Int = 2, channelCapacity: Int? = nil) {
             self.tapChannels = tapChannels

@@ -540,9 +540,6 @@ struct MixerSection: View {
     }
 }
 
-/// The options under the routing, shared with the island's mixer page so
-/// both surfaces offer the same switches: idle rows, the headphone guard, the
-/// precise roller, the output switcher and the hidden apps.
 /// The two switches every spatialized app shares. Each app's own spatial
 /// audio is turned on from its row; these apply to all of them at once, live.
 struct SpatialAudioControls: View {
@@ -583,6 +580,59 @@ struct SpatialAudioControls: View {
     }
 }
 
+/// The equalizer's place in the options: what it does, and the current
+/// output's curve, which every app playing there gets. Apps' own curves open
+/// from their rows.
+struct EqualizerOptionsControls: View {
+    /// Where the island opens the output's curve; the panel uses a popover.
+    var openOutput: (() -> Void)?
+    @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var mixer = AppVolumeMixer.shared
+    @State private var showingEditor = false
+    private var strings: EqualizerStrings { .localized(l10n.language) }
+    private var outputUID: String? { mixer.currentOutputDeviceUID }
+    private var outputCurveIsActive: Bool {
+        _ = mixer.equalizerRevision
+        return outputUID.map { mixer.outputEqualizerCurve(forDeviceUID: $0).isActive } ?? false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label(strings.title, systemImage: "slider.vertical.3")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(strings.caption)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if outputUID != nil {
+                HStack(spacing: 6) {
+                    Button(strings.editOutput) {
+                        if let openOutput { openOutput() } else { showingEditor = true }
+                    }
+                    .controlSize(.small)
+                    if outputCurveIsActive {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.leading, 18)
+                .popover(isPresented: $showingEditor, arrowEdge: .bottom) {
+                    EqualizerEditor(app: nil, outputUID: outputUID, scope: .output)
+                        .padding(12)
+                        .frame(width: 400, height: 210)
+                }
+            }
+        }
+    }
+}
+
+/// The options under the routing, shared with the island's mixer page so
+/// both surfaces offer the same switches: idle rows, the headphone guard, the
+/// precise roller, the output switcher and the hidden apps.
 struct MixerOptionsControls: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var mixer = AppVolumeMixer.shared
@@ -600,11 +650,14 @@ struct MixerOptionsControls: View {
     private var sliderScrollAdjustsLevel = false
     @State private var showListChooser = false
     var includeSharedAudioFeatures = true
+    /// The island opens the output's equalizer on its own page.
+    var openOutputEqualizer: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if AppVolumeMixer.isSupported {
                 SpatialAudioControls()
+                EqualizerOptionsControls(openOutput: openOutputEqualizer)
                 inactiveAppsVisibilityToggle
             }
             headphoneDisconnectProtectionToggle
@@ -957,6 +1010,8 @@ private struct MixerRow: View {
     private var arrangementStrings: MixerFeatureStrings { FeatureStrings.mixer(l10n.language) }
     private var sharingStrings: MixerScreenSharingStrings { .localized(l10n.language) }
     private var spatialStrings: SpatialAudioStrings { .localized(l10n.language) }
+    private var equalizerStrings: EqualizerStrings { .localized(l10n.language) }
+    @State private var showingEqualizer = false
     /// Read through the mixer so the row draws again when it changes.
     private var spatial: Bool {
         _ = mixer.spatialAudioRevision
@@ -967,6 +1022,10 @@ private struct MixerRow: View {
             return spatialStrings.airPlayNote
         }
         return spatial ? spatialStrings.turnOff : spatialStrings.turnOn
+    }
+    private var equalized: Bool {
+        _ = mixer.equalizerRevision
+        return mixer.hasEqualizer(for: app)
     }
 
     /// Warm accent to flag the boost range, darkened in Light Mode for contrast.
@@ -1067,6 +1126,24 @@ private struct MixerRow: View {
                         }
 
                         Button {
+                            showingEqualizer = true
+                        } label: {
+                            Image(systemName: "slider.vertical.3")
+                                .font(.system(size: 10))
+                                .foregroundStyle(equalized ? Color.accentColor : Color.secondary.opacity(0.6))
+                                .frame(width: 16)
+                        }
+                        .buttonStyle(.plain)
+                        .help(equalizerStrings.title)
+                        .accessibilityLabel(equalizerStrings.title)
+                        .accessibilityAddTraits(equalized ? .isSelected : [])
+                        .popover(isPresented: $showingEqualizer, arrowEdge: .bottom) {
+                            EqualizerEditor(app: app, outputUID: app.effectiveOutputDeviceUID)
+                                .padding(12)
+                                .frame(width: 420, height: 220)
+                        }
+
+                        Button {
                             mixer.setSpatialAudio(!spatial, for: app)
                         } label: {
                             Image(systemName: "person.spatialaudio.fill")
@@ -1156,9 +1233,15 @@ private struct MixerRow: View {
         }
     }
 
+    @ViewBuilder
     private var spatialToggle: some View {
         Toggle(isOn: Binding(get: { spatial }, set: { mixer.setSpatialAudio($0, for: app) })) {
             Label(spatialStrings.title, systemImage: "person.spatialaudio.fill")
+        }
+        Button {
+            showingEqualizer = true
+        } label: {
+            Label(equalizerStrings.openEditor, systemImage: "slider.vertical.3")
         }
     }
 
